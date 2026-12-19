@@ -587,6 +587,29 @@ async def find(  # noqa: C901, PLR0912, PLR0915
                 sorts.append(models.Filament.name)
             elif fieldstr == "price":
                 sorts.append(coalesce(models.Spool.price, models.Filament.price))
+            elif fieldstr == "price_per_kg":
+                # Price and weight must describe the same amount of filament: a spool's own price
+                # covers its initial weight, while the filament price covers the filament's net
+                # weight. Dividing the filament price by a spool's differing initial weight would
+                # misstate the price per kilogram. A zero weight yields NULL, which sorts last.
+                # CockroachDB is strict about types: it rejects NULLIF(float, int) and float / decimal.
+                # So the zero is an inline float cast rather than a bound parameter, and NULLIF is
+                # typed as Float; untyped, SQLAlchemy casts the divisor to NUMERIC.
+                zero = sqlalchemy.cast(sqlalchemy.literal_column("0"), sqlalchemy.Float)
+                spool_weight = func.nullif(
+                    coalesce(models.Spool.initial_weight, models.Filament.weight),
+                    zero,
+                    type_=sqlalchemy.Float,
+                )
+                filament_weight = func.nullif(models.Filament.weight, zero, type_=sqlalchemy.Float)
+                price_per_kg = case(
+                    (models.Spool.price.is_not(None), models.Spool.price / spool_weight),
+                    else_=models.Filament.price / filament_weight,
+                )
+                # Unlike the other spool sorts, a spool without a price per kilogram goes last
+                # in either direction rather than wherever the database puts a NULL.
+                stmt = stmt.order_by(*order_by_clauses([price_per_kg], order))
+                continue
             else:
                 sorts.append(parse_nested_field(models.Spool, fieldstr))
 

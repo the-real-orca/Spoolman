@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { allPages, buildCatalogQuery, buildGroupQuery, buildVendorTotalsQuery } from './query';
+import {
+	allPages,
+	buildCatalogQuery,
+	buildGroupQuery,
+	buildScopedSpoolQuery,
+	buildVendorTotalsQuery
+} from './query';
 import type { LibraryState } from '$lib/library/params';
 
 // A filament with no spools is the one you need to re-order, and grouping by
@@ -119,6 +125,32 @@ describe('buildGroupQuery — sort', () => {
 		// but cannot rank the groups, so the group order stays alphabetical.
 		expect(sortOf('price', 'filament', false)).toEqual([{ field: 'group.title', dir: 'asc' }]);
 		expect(sortOf('extra.dryer', 'filament', false)).toEqual([{ field: 'group.title', dir: 'asc' }]);
+	});
+});
+
+describe('buildScopedSpoolQuery — sort', () => {
+	it('sorts spools by price per kilogram', () => {
+		const group = {
+			field: 'filament' as const,
+			key: '4',
+			title: 'PLA',
+			subtitle: '',
+			badge: '',
+			colors: [],
+			spoolCount: 1,
+			inUseCount: 0,
+			unusedCount: 0,
+			totalRemaining: 100,
+			hasStock: true,
+			lastUsedLabel: '',
+			lastUsedSort: 0
+		};
+		expect(
+			buildScopedSpoolQuery(state({ sortKey: 'price_per_kg', sortAsc: false }), group, 20, 0).sort
+		).toEqual([
+			{ field: 'price_per_kg', dir: 'desc' },
+			{ field: 'id', dir: 'asc' }
+		]);
 	});
 });
 
