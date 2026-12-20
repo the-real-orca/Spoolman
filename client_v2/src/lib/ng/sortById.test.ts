@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { defaultSortAsc, isGroupOrderable, resolveSortField, sortDefs } from '$lib/utils/library';
+import { defaultSortAsc, resolveGroupSortField, resolveSortField, sortDefs } from '$lib/utils/library';
 
 // The library's "ID" sort (upstream issue 1154), a fork addition to FIXED_SORTS.
 describe('sorting the library by spool ID', () => {
@@ -12,8 +12,8 @@ describe('sorting the library by spool ID', () => {
 		expect(defaultSortAsc('id')).toBe(true);
 	});
 
-	it('flattens a grouped view, since groups cannot be ordered by one spool’s ID', () => {
-		expect(isGroupOrderable('id', 'filament')).toBe(false);
-		expect(isGroupOrderable('id', 'none')).toBe(true);
+	it('keeps a grouped view and orders the spools within each group by ID', () => {
+		// One spool’s ID cannot rank the groups, so they stay alphabetical.
+		expect(resolveGroupSortField('id', 'filament')).toBeUndefined();
 	});
 });
