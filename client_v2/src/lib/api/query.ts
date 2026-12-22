@@ -47,8 +47,12 @@ function wantsEmptyGroups(state: LibraryState): boolean {
 	);
 }
 
-/** Page-of-groups query (grouped mode). */
-export function buildGroupQuery(state: LibraryState, signal?: AbortSignal): GroupQuery {
+/** Page-of-groups query (grouped mode), paging by spools unless a window says otherwise. */
+export function buildGroupQuery(
+	state: LibraryState,
+	signal?: AbortSignal,
+	window?: { limit?: number; offset?: number; pageBy?: 'groups' | 'spools' }
+): GroupQuery {
 	const field = state.group as GroupField;
 	const groupField = resolveGroupSortField(state.sortKey, state.group);
 	// A spool-only sort leaves the groups alphabetical (ascending) and only orders
@@ -60,8 +64,9 @@ export function buildGroupQuery(state: LibraryState, signal?: AbortSignal): Grou
 		sort: [{ field: groupField ?? 'group.title', dir }],
 		allowArchived: state.showArchived,
 		includeEmpty: wantsEmptyGroups(state),
-		limit: state.pageSize,
-		offset: (state.page - 1) * state.pageSize,
+		pageBy: window?.pageBy ?? 'spools',
+		limit: window?.limit ?? state.pageSize,
+		offset: window?.offset ?? (state.page - 1) * state.pageSize,
 		lowThreshold: settings.lowThreshold,
 		signal
 	};
@@ -157,7 +162,11 @@ export function buildScopedSpoolQuery(
 }
 
 /** Flat page-of-spools query (group=none). */
-export function buildFlatSpoolQuery(state: LibraryState, signal?: AbortSignal): SpoolQuery {
+export function buildFlatSpoolQuery(
+	state: LibraryState,
+	signal?: AbortSignal,
+	window?: { limit: number; offset: number }
+): SpoolQuery {
 	const sort: SortField[] = [
 		{ field: resolveSortField(state.sortKey), dir: state.sortAsc ? 'asc' : 'desc' },
 		{ field: 'id', dir: 'asc' }
@@ -166,8 +175,8 @@ export function buildFlatSpoolQuery(state: LibraryState, signal?: AbortSignal): 
 		filters: currentFilters(state),
 		sort,
 		allowArchived: state.showArchived,
-		limit: state.pageSize,
-		offset: (state.page - 1) * state.pageSize,
+		limit: window?.limit ?? state.pageSize,
+		offset: window?.offset ?? (state.page - 1) * state.pageSize,
 		lowThreshold: settings.lowThreshold,
 		signal
 	};

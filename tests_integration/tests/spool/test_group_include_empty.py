@@ -297,3 +297,49 @@ def test_include_empty_rejected_with_spool_level_filters(empty_group_filaments: 
     )
     result.raise_for_status()
     assert _group_by_key(result.json())[str(empty_group_filaments.archived_only_id)]["spool_count"] == 0
+
+
+def _get_groups(params: dict[str, Any]) -> httpx.Response:
+    result = httpx.get(f"{URL}/api/v1/spool/group", params=params)
+    result.raise_for_status()
+    return result
+
+
+def test_page_by_spools_counts_empty_groups_as_one_page_unit(empty_group_filaments: EmptyFixture):
+    """Empty groups take one page unit each so every one stays reachable in spools mode."""
+    f = empty_group_filaments
+    base = {
+        "group_by": "filament",
+        "filament.id": _all_ids(f),
+        "include_empty": "true",
+        "sort": "group.title:asc",
+        "page_by": "spools",
+        "limit": 1,
+    }
+    archived_only = str(f.archived_only_id)
+    empty = str(f.empty_id)
+    stocked = str(f.stocked_id)
+    expected_pages = [
+        (archived_only, 0, 0),
+        (empty, 0, 0),
+        (stocked, 0, 1),
+        (stocked, 1, 1),
+    ]
+    for offset, (key, page_offset, page_count) in enumerate(expected_pages):
+        result = _get_groups({**base, "offset": offset})
+        assert result.headers["x-total-count"] == "4"  # 2 spools + 2 empty groups
+        assert result.headers["x-total-spools"] == "2"
+        assert float(result.headers["x-total-remaining-weight"]) == pytest.approx(1400)
+        page = result.json()
+        assert len(page) == 1
+        group = page[0]
+        assert (group["key"], group["page_spool_offset"], group["page_spool_count"]) == (
+            key,
+            page_offset,
+            page_count,
+        )
+        assert group["spool_count"] == (2 if key == stocked else 0)
+
+    beyond = _get_groups({**base, "offset": 4})
+    assert beyond.json() == []
+    assert beyond.headers["x-total-count"] == "4"

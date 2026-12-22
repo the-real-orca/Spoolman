@@ -153,7 +153,7 @@ test("spool mount flags stay independent and filter expanded group counts", asyn
       .click();
     await filterFlag("Reusable spool", "Yes");
     await expect(group.locator(".count")).toHaveText("3 spools");
-    await page.getByRole("button", { name: "show 2 more", exact: true }).click();
+    // The group loads its remaining spools by itself once "show more" scrolls into view.
     for (const spool of [refill, reusable, both])
       await expect(row(spool.id)).toBeVisible();
     await expect(row(unset.id)).toHaveCount(0);

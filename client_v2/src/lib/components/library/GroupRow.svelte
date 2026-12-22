@@ -9,7 +9,7 @@
 	import type { GroupSummary } from '$lib/api/types';
 	import type { LibraryState } from '$lib/library/params';
 	import * as params from '$lib/library/params';
-	import { groupUnusedByFilament, spoolToVM } from '$lib/utils/library';
+	import { orderedGroupRows, spoolToVM } from '$lib/utils/library';
 	import { buildScopedSpoolQuery } from '$lib/api/query';
 	import { SPOOL_GROUP_PAGE_SIZE, spoolSource } from '$lib/api/spoolSource';
 	import { isAbortError } from '$lib/api/http';
@@ -35,6 +35,11 @@
 	let spools = $state<Spool[]>([]);
 	let loading = $state(false);
 	let loadingMore = $state(false);
+	// Set when an append failed or came back short of what was asked for. Auto-load
+	// then stops: re-arming the observer would see the button still in view and
+	// request the same block again at once, in a tight loop. A base reload or a
+	// click on the button clears it.
+	let stalled = $state(false);
 
 	// The spool list can be folded away behind its header, per group and remembered
 	// across visits (see stores/collapsedGroups).
@@ -45,8 +50,15 @@
 	// this" is visible rather than silently absent (#1092). There is nothing under
 	// the header, so there is nothing to fetch, fold or page through either.
 	let noSpools = $derived(group.spoolCount === 0);
+	// A page of spools can split a group across pages. The server tells us which
+	// slice of the group belongs on this page; group-paged responses omit these
+	// fields, meaning the whole group is in scope.
+	let windowOffset = $derived(group.pageSpoolOffset ?? 0);
+	let windowCount = $derived(group.pageSpoolCount ?? group.spoolCount);
+	let split = $derived(windowOffset > 0 || windowCount < group.spoolCount);
 
 	let el: HTMLDivElement | undefined = $state();
+	let moreEl: HTMLButtonElement | undefined = $state();
 	let nearby = $state(false);
 	let canLoad = $derived(!deferRows || nearby);
 	$effect(() => {
@@ -85,8 +97,10 @@
 	// Keep rendered rows as the group leaves the viewport. On return, reuse the
 	// loaded window if the query and live revision still match. A reload keeps
 	// as many spools as were already shown, including any appended by Show more.
-	let query = $derived(buildScopedSpoolQuery(libraryState, group, PAGE, 0));
-	let scopeKey = $derived(JSON.stringify([revision, group.spoolCount, group.totalRemaining, query]));
+	let query = $derived(buildScopedSpoolQuery(libraryState, group, PAGE, windowOffset));
+	let scopeKey = $derived(
+		JSON.stringify([revision, group.spoolCount, group.totalRemaining, windowCount, query])
+	);
 	let reqId = 0;
 	let loadedKey: string | undefined;
 	let baseRequest: { key: string; controller: AbortController } | undefined;
@@ -99,7 +113,7 @@
 
 	$effect(() => () => baseRequest?.controller.abort());
 	$effect(() => {
-		if (collapsed || noSpools) {
+		if (collapsed || noSpools || windowCount <= 0) {
 			cancelBaseRequest();
 			loadedKey = undefined;
 			return;
@@ -112,12 +126,18 @@
 		if (!canLoad || key === loadedKey || baseRequest) return;
 		const ctrl = new AbortController();
 		const request = (baseRequest = { key, controller: ctrl });
-		const want = untrack(() => spools.length) || PAGE;
+		// A group split across pages must not read past its slice into the next
+		// page's; a whole group keeps the plain first-page request, which the
+		// filament batch below depends on.
+		const shown = untrack(() => spools.length) || PAGE;
+		const [isSplit, sliceCount] = untrack(() => [split, windowCount] as const);
+		const want = isSplit ? Math.min(shown, sliceCount) : shown;
 		reqId++;
 		loading = true;
+		stalled = false;
 		const scoped = { ...untrack(() => query), limit: want, signal: ctrl.signal };
 		const rows =
-			want === PAGE && group.field === 'filament' && group.spoolCount <= PAGE
+			want === PAGE && !isSplit && group.field === 'filament' && group.spoolCount <= PAGE
 				? spoolSource.listFilamentGroupSpools(scoped, group.spoolCount, revision)
 				: spoolSource.listSpools(scoped);
 		rows
@@ -139,10 +159,10 @@
 	});
 
 	// "Show more" pages in only the NEXT slice (offset = what we already have) and
-	// appends it, so each click is a constant-size request rather than re-fetching
-	// an ever-growing window from offset 0. Disabled while a base load is running so
-	// its append can't race the replace. Cancel it when the group or its query
-	// changes, the group collapses, or the row unmounts.
+	// appends it, so each click or auto-load is a constant-size request rather than
+	// re-fetching an ever-growing window from offset 0. Guarded while a base load or
+	// another append is running so they can't race. Cancel it when the group or its
+	// query changes, the group collapses, or the row unmounts.
 	let moreCtrl: AbortController | undefined = $state();
 	$effect(() => {
 		const ctrl = moreCtrl;
@@ -152,43 +172,67 @@
 		return () => ctrl.abort();
 	});
 
-	async function loadMore() {
-		if (loading || loadingMore) return;
+	async function loadMore(manual = false) {
+		if (manual) stalled = false;
+		if (collapsed || loading || loadingMore || stalled || moreCount <= 0) return;
 		loadingMore = true;
 		const ctrl = (moreCtrl = new AbortController());
 		const mine = reqId;
 		const key = scopeKey;
+		const take = Math.min(MORE, moreCount);
 		try {
 			const page = await spoolSource.listSpools({
 				...query,
-				limit: MORE,
-				offset: spools.length,
+				limit: take,
+				offset: windowOffset + spools.length,
 				signal: ctrl.signal
 			});
 			// Drop the result if a base reload superseded us while we were waiting.
 			if (mine === reqId && key === scopeKey && !collapsed && !ctrl.signal.aborted) {
 				spools = [...spools, ...page.items];
+				// Fewer spools than asked for means the group's count is ahead of the
+				// server (e.g. spools went away before the live update arrived);
+				// asking again would only return the same short block.
+				if (page.items.length < take) stalled = true;
 			}
 		} catch (e) {
-			if (!isAbortError(e, ctrl.signal)) console.error('Failed to load more group spools', e);
+			if (!isAbortError(e, ctrl.signal)) {
+				console.error('Failed to load more group spools', e);
+				if (mine === reqId) stalled = true;
+			}
 		} finally {
 			moreCtrl = undefined;
 			loadingMore = false;
 		}
 	}
 
-	let inUse = $derived(
-		spools.filter((s) => !s.unused).map((s) => spoolToVM(s, inventory, settings.lowThreshold))
-	);
-	// One collapsed summary row per filament: the row speaks for its whole pile
-	// ("Jade White ×6, 1000 g each"), which only holds within a single filament.
-	let unusedByFilament = $derived(
-		groupUnusedByFilament(
-			spools.filter((s) => s.unused).map((s) => spoolToVM(s, inventory, settings.lowThreshold))
-		)
-	);
-	let moreCount = $derived(group.spoolCount - spools.length);
+	let rows = $derived(orderedGroupRows(spools.map((s) => spoolToVM(s, inventory, settings.lowThreshold))));
+	let moreCount = $derived(windowCount - spools.length);
 	let showSwatch = $derived(group.field !== 'filament');
+
+	// Auto-load the next block when the "show more" button approaches the
+	// scrollable list viewport. The button doubles as the sentinel (it remains an
+	// accessible manual fallback). The observer is torn down while the group is
+	// collapsed, exhausted, or busy, and recreated afterwards so it re-checks the
+	// sentinel's new position: an observer does not fire again while its target
+	// stays intersecting, which would otherwise stall a tall viewport that still
+	// has room for another block after rows are appended. It waits for the base
+	// window: a deferred group shows the button before its first rows arrive, and
+	// appending then would only request those same rows a second time.
+	$effect(() => {
+		const target = moreEl;
+		if (!target || !canLoad || spools.length === 0) return;
+		if (collapsed || noSpools || moreCount <= 0 || loading || loadingMore || stalled) return;
+		if (typeof IntersectionObserver === 'undefined') return;
+		const io = new IntersectionObserver(
+			(entries) => {
+				if (entries.some((e) => e.isIntersecting)) void loadMore();
+			},
+			{ root: scrollRoot ?? null, rootMargin: '200px' }
+		);
+		io.observe(target);
+		return () => io.disconnect();
+	});
 
 	let header = $derived({
 		title: group.title,
@@ -234,22 +278,21 @@
 		ontoggle={toggle}
 	/>
 	{#if !collapsed && !noSpools}
-		{#each inUse as vm (vm.spool.id)}
-			<SpoolRow
-				showLotNumbers={libraryState.showLotNumbers}
-				{vm}
-				{showSwatch}
-				indent={26}
-				context={group.field}
-			/>
-		{/each}
-		{#each unusedByFilament as unused (unused[0].spool.id)}
-			{#if unused.length === 1}
+		{#each rows as row (row.kind === 'spool' ? row.vm.spool.id : `unused:${row.unused[0].spool.id}`)}
+			{#if row.kind === 'spool'}
+				<SpoolRow
+					showLotNumbers={libraryState.showLotNumbers}
+					vm={row.vm}
+					{showSwatch}
+					indent={26}
+					context={group.field}
+				/>
+			{:else if row.unused.length === 1}
 				<!-- A lone unused spool gains nothing from a collapsing header — it just
 				     adds a click and a row — so render it inline like the used spools. -->
 				<SpoolRow
 					showLotNumbers={libraryState.showLotNumbers}
-					vm={unused[0]}
+					vm={row.unused[0]}
 					{showSwatch}
 					indent={26}
 					context={group.field}
@@ -257,7 +300,7 @@
 			{:else}
 				<UnusedRow
 					showLotNumbers={libraryState.showLotNumbers}
-					{unused}
+					unused={row.unused}
 					{showSwatch}
 					indent={26}
 					context={group.field}
@@ -265,9 +308,15 @@
 			{/if}
 		{/each}
 		{#if moreCount > 0}
-			<button class="more" onclick={loadMore} disabled={loading || loadingMore}
-				><Plus size={13} /> {m['library.showMore']({ count: moreCount })}</button
+			<button
+				class="more"
+				bind:this={moreEl}
+				onclick={() => loadMore(true)}
+				disabled={loading || loadingMore}
 			>
+				<Plus size={13} />
+				{m['library.showMore']({ count: moreCount })}
+			</button>
 		{/if}
 	{/if}
 </div>

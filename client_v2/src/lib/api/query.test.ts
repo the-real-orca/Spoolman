@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
 	allPages,
 	buildCatalogQuery,
+	buildFlatSpoolQuery,
 	buildGroupQuery,
 	buildScopedSpoolQuery,
 	buildVendorTotalsQuery
@@ -151,6 +152,46 @@ describe('buildScopedSpoolQuery — sort', () => {
 			{ field: 'price_per_kg', dir: 'desc' },
 			{ field: 'id', dir: 'asc' }
 		]);
+	});
+});
+
+describe('buildGroupQuery — paging', () => {
+	it('pages by spools from the URL page/page size by default', () => {
+		const q = buildGroupQuery(state({ page: 3, pageSize: 20 }));
+		expect(q).toMatchObject({ pageBy: 'spools', limit: 20, offset: 40 });
+	});
+
+	it('lets an explicit window override limit, offset and pageBy', () => {
+		const q = buildGroupQuery(state({ page: 3, pageSize: 20 }), undefined, {
+			pageBy: 'groups',
+			limit: 25,
+			offset: 50
+		});
+		expect(q).toMatchObject({ pageBy: 'groups', limit: 25, offset: 50 });
+	});
+
+	it('keeps filters, sort and includeEmpty semantics with a window', () => {
+		const filters = [{ prop: 'material', value: 'PLA' }];
+		const q = buildGroupQuery(state({ filters }), undefined, { pageBy: 'groups', limit: 20, offset: 0 });
+		expect(q.filters).toEqual({ material: ['PLA'] });
+		expect(q.includeEmpty).toBe(true);
+		expect(q.sort).toEqual([{ field: 'group.last_used', dir: 'desc' }]);
+	});
+});
+
+describe('buildFlatSpoolQuery — paging', () => {
+	it('uses the URL page/page size by default', () => {
+		const q = buildFlatSpoolQuery(state({ group: 'none', page: 4, pageSize: 50 }));
+		expect(q).toMatchObject({ limit: 50, offset: 150 });
+		expect(q.groupScope).toBeUndefined();
+	});
+
+	it('lets an explicit window override limit and offset for infinite-scroll chunks', () => {
+		const q = buildFlatSpoolQuery(state({ group: 'none', page: 4, pageSize: 50 }), undefined, {
+			limit: 100,
+			offset: 200
+		});
+		expect(q).toMatchObject({ limit: 100, offset: 200 });
 	});
 });
 
